@@ -52,9 +52,9 @@ const AISLE=30;           // rows per game minute
 const HUB_TZ=-8;
 
 const AC={
- regional:{name:'Regional 100',seats:100,layout:'SS|SS',rows:25,lead:22,turn:55,needLobby:0,needStair:false},
- narrow:{name:'Narrowbody 180',seats:180,layout:'SSS|SSS',rows:30,lead:36,turn:70,needLobby:150,needStair:false},
- wide:{name:'Widebody 380',seats:380,layout:'SSS|SSSS|SSS',rows:38,lead:45,turn:110,needLobby:320,needStair:true}
+ regional:{name:'Regional 100',seats:100,layout:'SS|SS',rows:25,lead:26,turn:55,needLobby:0,needStair:false},
+ narrow:{name:'Narrowbody 180',seats:180,layout:'SSS|SSS',rows:30,lead:40,turn:70,needLobby:150,needStair:false},
+ wide:{name:'Widebody 380',seats:380,layout:'SSS|SSSS|SSS',rows:38,lead:55,turn:110,needLobby:320,needStair:true}
 };
 for(const k in AC){const a=AC[k];const toks=a.layout.split('');a.ntok=toks.length;a.aisles=[];a.cols=[];a.tokToCol={};
  toks.forEach((ch,i)=>{if(ch==='|')a.aisles.push(i);});
@@ -124,7 +124,11 @@ function cur(w){return w.flights.find(f=>f.st!=='gone');}
 function lobbyGeo(w){const cols=20,sp=12,rows=Math.ceil(w.lobbyCap/cols);const top=20;const h=Math.max(150,rows*sp+80);
  return {top,bottom:top+h,left:30,right:470,sx:250-(cols-1)*sp/2,sy:top+40,sp,cols};}
 function seatXY(w,i){const g=lobbyGeo(w);return [g.sx+(i%g.cols)*g.sp,g.sy+Math.floor(i/g.cols)*g.sp];}
-function slotXY(w,i){const g=lobbyGeo(w);const per=24,r=Math.floor(i/per),k=i%per;const x=r%2===0?250-k*8:250-(per-1)*8+k*8;return [x,g.bottom-12-r*9];}
+const QS=8,QPER=24;
+function lineXY(w,d){const g=lobbyGeo(w);d=Math.max(0,d);const r=Math.floor(d/(QS*QPER)),k=d-r*QS*QPER;const x=r%2===0?250-k:250-(QPER-1)*QS+k;return [x,g.bottom-12-r*9];}
+function react(){return 0.02+Math.random()*0.04;}
+function adv(p,cur,lim,dt,spd){const room=lim-cur;if(room<=0.01){p.blk=true;p.rx=react();return cur;}
+ if(p.blk){p.rx-=dt;if(p.rx>0)return cur;p.blk=false;}return cur+Math.min(room,spd*dt);}
 function planeGeo(w,ac){const g=lobbyGeo(w);const top=g.bottom+80;const avail=H-top-25;const pitch=Math.min(16,avail/(ac.rows+1.5));
  const sw=13,pw=ac.ntok*sw+16,left=300-pw/2;
  return {top,pitch,sw,pw,left,rowY:r=>top+pitch*(r+1.2),tokX:t=>left+8+sw*(t+0.5),doorY:top+pitch*0.2};}
@@ -133,8 +137,9 @@ function pathLen(pts){let L=0;for(let i=1;i<pts.length;i++)L+=Math.hypot(pts[i][
 function pathAt(pts,s){for(let i=1;i<pts.length;i++){const dx=pts[i][0]-pts[i-1][0],dy=pts[i][1]-pts[i-1][1],l=Math.hypot(dx,dy);
  if(s<=l){const k=s/l;return [pts[i-1][0]+dx*k,pts[i-1][1]+dy*k];}s-=l;}return pts[pts.length-1];}
 
+function joinLine(w,p){p.st='toQ';p.inLine=false;let k=w.pq.length;while(k>0&&w.pq[k-1].gi>p.gi)k--;w.pq.splice(k,0,p);}
 function spawn(w,p){const g=lobbyGeo(w);p.x=48;p.y=g.top+3;
- if(p.called){p.st='toQ';w.pq.push(p);return;}
+ if(p.called){joinLine(w,p);return;}
  const i=w.lseats.indexOf(null);
  if(i<0){p.st='away';p.f.away++;return;}
  w.lseats[i]=p;p.ls=i;p.st='toSeat';}
@@ -150,32 +155,38 @@ function groupOf(style,f,p){const R=f.ac.rows,c=f.ac.cols[p.col],r=p.row,tw={W:0
 function buildGroups(w,f){const m=new Map();
  for(const p of f.pax){if(p.st==='away')continue;const g=groupOf(w.style,f,p);if(!m.has(g))m.set(g,[]);m.get(g).push(p);}
  f.groups=[...m.keys()].sort((a,b)=>a-b).map(k=>{const a=m.get(k);return w.style==='steffen'?a.sort((x,y)=>y.row-x.row):shuffle(a);});
+ f.groups.forEach((g,i)=>g.forEach(p=>p.gi=i));
  f.styleUsed=w.style;}
-function callGroup(w,f){const grp=f.groups[f.callIdx++];
- for(const p of grp){p.called=true;if(p.st==='toSeat'||p.st==='lseat'){w.lseats[p.ls]=null;p.ls=-1;p.st='toQ';w.pq.push(p);}}}
+function callAll(w,f){for(const grp of f.groups)for(const p of grp){p.called=true;if(p.st==='toSeat'||p.st==='lseat'){w.lseats[p.ls]=null;p.ls=-1;joinLine(w,p);}}}
 
 function moveTo(p,x,y,dt){const dx=x-p.x,dy=y-p.y,d=Math.hypot(dx,dy),m=WALK*dt;if(d<=m){p.x=x;p.y=y;return true;}p.x+=dx/d*m;p.y+=dy/d*m;return false;}
 function moveLobby(w,dt){
- for(let i=0;i<w.pq.length;i++){const p=w.pq[i];const [x,y]=slotXY(w,i);p.atSlot=moveTo(p,x,y,dt);}
+ for(let i=0;i<w.pq.length;i++){const p=w.pq[i],q=w.pq[i-1];
+  if(!p.inLine){const [x,y]=lineXY(w,i*QS);if(moveTo(p,x,y,dt)){p.inLine=true;p.d=i*QS;p.blk=true;p.rx=react();}continue;}
+  const lim=i?(q.inLine?q.d:(i-1)*QS)+QS:0;
+  p.d=-adv(p,-p.d,-lim,dt,WALK);const [x,y]=lineXY(w,p.d);p.x=x;p.y=y;}
  for(const f of w.flights){if(f.st==='gone')continue;for(let i=0;i<f.pi;i++){const p=f.pax[i];
   if(p.st==='toSeat'){const [x,y]=seatXY(w,p.ls);if(moveTo(p,x,y,dt))p.st='lseat';}}}}
 function scan(w,f,dt){w.scanCd-=dt;const h=w.pq[0];
- if(h&&h.atSlot&&w.scanCd<=0){const last=w.jq[w.jq.length-1];if(!last||last.s>=9){w.pq.shift();h.st='jet';h.s=0;w.jq.push(h);w.scanCd=scanInt(w);}}}
-function moveJet(w,f,dt){const L=pathLen(pathPts(w,f.ac));
- for(let i=0;i<w.jq.length;i++){const p=w.jq[i];const lim=i?w.jq[i-1].s-9:L;p.s=Math.max(p.s,Math.min(p.s+WALK*dt,lim));}
- const h=w.jq[0];if(h&&h.s>=L-0.01){const a=f.aisles[f.ac.cols[h.col].aisle];const last=a[a.length-1];
-  if(!last||last.pos>=0){w.jq.shift();h.st='aisle';h.pos=-1;h.ph='walk';a.push(h);}}}
+ if(h&&h.inLine&&h.d<=0.5&&w.scanCd<=0){const last=w.jq[w.jq.length-1];if(!last||last.s>=9){w.pq.shift();h.st='jet';h.s=0;h.blk=true;h.rx=react();w.jq.push(h);w.scanCd=scanInt(w);}}}
+function moveJet(w,f,dt){const L=pathLen(pathPts(w,f.ac)),pg=planeGeo(w,f.ac);
+ for(let i=0;i<w.jq.length;i++){const p=w.jq[i];const lim=i?w.jq[i-1].s-9:L;p.s=adv(p,p.s,lim,dt,WALK);}
+ const gq=f.gq||(f.gq=[]);const h=w.jq[0];const gl=gq[gq.length-1];
+ if(h&&h.s>=L-0.01&&(!gl||gl.gx>=pg.left+9)){w.jq.shift();h.st='gal';h.gx=pg.left;gq.push(h);}
+ for(let i=0;i<gq.length;i++){const g=gq[i];const tx=pg.tokX(f.ac.aisles[f.ac.cols[g.col].aisle]);g.gx=adv(g,g.gx,Math.min(i?gq[i-1].gx-9:1e9,tx),dt,WALK*0.6);}
+ const g=gq[0];if(g){const k=f.ac.cols[g.col].aisle;if(g.gx>=pg.tokX(f.ac.aisles[k])-0.01){const a=f.aisles[k];const last=a[a.length-1];
+  if(!last||last.pos>=0){gq.shift();g.st='aisle';g.pos=-1;g.ph='walk';g.blk=true;g.rx=react();a.push(g);}}}}
 function moveAisle(f,dt){const nc=f.ac.cols.length;
  for(let k=0;k<f.aisles.length;k++){const a=f.aisles[k];let rm=false;
   for(let i=0;i<a.length;i++){const p=a[i];
-   if(p.ph==='walk'){const lim=i?a[i-1].pos-1:999;p.pos=Math.max(p.pos,Math.min(p.pos+AISLE*dt,p.row,lim));if(p.pos>=p.row-1e-6){p.ph='stow';p.tm=p.stow;}}
+   if(p.ph==='walk'){const lim=Math.min(i?a[i-1].pos-1:999,p.row);p.pos=adv(p,p.pos,lim,dt,AISLE);if(p.pos>=p.row-1e-6){p.ph='stow';p.tm=p.stow;}}
    else if(p.ph==='stow'){p.tm-=dt;if(p.tm<=0){let n=0;for(const t of f.ac.cols[p.col].blockers)if(f.seated[p.row*nc+f.ac.tokToCol[t]])n++;p.ph='shuf';p.tm=n*0.4;}}
    else if(p.ph==='shuf'){p.tm-=dt;if(p.tm<=0){f.seated[p.sid]=1;f.boarded++;p.st='done';p.ph='x';rm=true;}}}
   if(rm)f.aisles[k]=a.filter(p=>p.st!=='done');}}
 function depart(w,f){let missed=0;
  for(const p of f.pax){if(p.st==='done'||p.st==='away')continue;if(p.ls>=0){w.lseats[p.ls]=null;p.ls=-1;}p.st='missed';missed++;}
  f.missed=missed;const earn=f.boarded*f.fare,pen=missed*f.fare;S.money+=earn-pen;
- w.pq=[];w.jq=[];f.st='gone';
+ w.pq=[];w.jq=[];f.gq=[];f.st='gone';
  let m='Wing '+(w.id+1)+' flight '+f.id+' to '+f.ds.c+' left with '+f.boarded+' of '+f.n+' aboard, earned $'+earn.toLocaleString();
  if(missed)m+=', '+missed+' missed the plane, rebooking cost $'+pen.toLocaleString();
  if(f.away)m+=', '+f.away+' turned away at a full lobby';
@@ -186,9 +197,10 @@ function step(dt){T+=dt;
   for(const f of w.flights){if(f.st==='gone')continue;while(f.pi<f.pax.length&&f.pax[f.pi].arriveAt<=T){spawn(w,f.pax[f.pi]);f.pi++;}}
   const f=cur(w);
   if(f){
-   if(f.st==='sched'&&T>=f.dep-f.ac.lead-10)f.st='gate';
-   if(f.st==='gate'&&T>=f.dep-f.ac.lead){f.st='boarding';buildGroups(w,f);}
-   if(f.st==='boarding'&&T<f.dep-5){if(f.callIdx<f.groups.length&&w.pq.length<6)callGroup(w,f);scan(w,f,dt);}
+   if(f.st==='sched'&&T>=f.dep-f.ac.lead-18)f.st='gate';
+   if(f.st==='gate'&&T>=f.dep-f.ac.lead-10){f.st='lineup';buildGroups(w,f);callAll(w,f);}
+   if(f.st==='lineup'&&T>=f.dep-f.ac.lead)f.st='boarding';
+   if(f.st==='boarding'&&T<f.dep-5)scan(w,f,dt);
    if(f.st==='boarding'){moveJet(w,f,dt);moveAisle(f,dt);}
    if(T>=f.dep)depart(w,f);
   }
@@ -207,11 +219,11 @@ function draw(){const w=S.wings[sel];cx.clearRect(0,0,W,H);cx.fillStyle='#e3e8ec
  cx.fillText('Entrance',g.left+2,g.top-5);
  for(let i=0;i<w.lobbyCap;i++){const [x,y]=seatXY(w,i);cx.fillStyle='#cdd6de';cx.fillRect(x-4,y-4,8,8);}
  cx.fillStyle='#8aa1b5';cx.fillRect(264,g.bottom-14,18,8);cx.fillStyle='#5a6b7b';cx.fillText('Gate agent',286,g.bottom-6);
- const ac=f&&(f.st==='gate'||f.st==='boarding')?f.ac:AC[w.ac];
+ const ac=f&&(f.st==='gate'||f.st==='lineup'||f.st==='boarding')?f.ac:AC[w.ac];
  const pts=pathPts(w,ac);cx.strokeStyle=w.stair?'#b9c7d4':'#d3dbe2';cx.lineWidth=w.stair?16:12;cx.lineJoin='round';cx.beginPath();
  pts.forEach((q,i)=>i?cx.lineTo(q[0],q[1]):cx.moveTo(q[0],q[1]));cx.stroke();
  cx.fillStyle='#5a6b7b';cx.fillText(w.stair?'Terminal stairway':'Walk out to the ramp',108,g.bottom+40);
- if(f&&(f.st==='gate'||f.st==='boarding')){const p=planeGeo(w,ac);
+ if(f&&(f.st==='gate'||f.st==='lineup'||f.st==='boarding')){const p=planeGeo(w,ac);
   cx.fillStyle='#ffffff';cx.strokeStyle='#8a97a3';cx.lineWidth=1.5;
   cx.beginPath();cx.moveTo(p.left,p.top);cx.quadraticCurveTo(300,p.top-60,p.left+p.pw,p.top);
   cx.lineTo(p.left+p.pw,p.rowY(ac.rows)+4);cx.lineTo(p.left,p.rowY(ac.rows)+4);cx.closePath();cx.fill();cx.stroke();
@@ -223,6 +235,8 @@ function draw(){const w=S.wings[sel];cx.clearRect(0,0,W,H);cx.fillStyle='#e3e8ec
   cx.fillText('Departs '+hhmm(f.dep),p.left+p.pw+8,p.top+27);
   for(const a of f.aisles)for(const q of a)dot(p.tokX(ac.aisles[ac.cols[q.col].aisle]),p.rowY(q.pos),q.f.color);
   for(const q of w.jq){const [x,y]=pathAt(pts,q.s);dot(x,y,q.f.color);}
+  if(f.gq)for(const q of f.gq)dot(q.gx,p.doorY,f.color);
+  cx.fillStyle=f.st==='boarding'&&T<f.dep-5?'#2a7a3b':'#b23a3a';cx.fillText(f.st==='boarding'&&T<f.dep-5?'Door open':'Door closed',268,g.bottom+16);
  }else{cx.fillStyle='#5a6b7b';cx.fillText(f?'Next plane due '+hhmm(f.dep-f.ac.lead-10):'No more flights today',140,g.bottom+120);}
  for(const fl of w.flights){if(fl.st==='gone')continue;for(let i=0;i<fl.pi;i++){const q=fl.pax[i];
   if(q.st==='toSeat'||q.st==='lseat'||q.st==='toQ')dot(q.x,q.y,fl.color);}}
@@ -245,11 +259,11 @@ function ui(){const w=S.wings[sel],f=cur(w);
  if(S.wings.length<10)tabs+='<button data-a="wing" '+(S.money<wingCost()?'disabled':'')+'>Open wing $'+wingCost().toLocaleString()+'</button>';
  setHTML('tabs',tabs);
  let inf='';
- if(f){let lob=0,line=w.pq.length+w.jq.length,ais=0;for(const p of f.pax){if(p.st==='toSeat'||p.st==='lseat')lob++;if(p.st==='aisle')ais++;}
-  const stTxt={sched:'Waiting for the plane',gate:'Plane at gate',boarding:'Boarding'}[f.st];
+ if(f){let lob=0,line=w.pq.length+w.jq.length+(f.gq?f.gq.length:0),ais=0;for(const p of f.pax){if(p.st==='toSeat'||p.st==='lseat')lob++;if(p.st==='aisle')ais++;}
+  const stTxt={sched:'Waiting for the plane',gate:'Plane at gate',lineup:'Lining up, door closed',boarding:'Boarding'}[f.st];
   inf='Flight '+f.id+' to '+f.ds.c+', departs '+hhmm(f.dep)+'. '+stTxt+'.<br>'+f.boarded+' seated of '+f.n+' ticketed, '+ais+' in the aisle, '+line+' in line, '+lob+' waiting in the lobby.';
   if(f.away)inf+='<br>'+f.away+' turned away because the lobby was full.';
-  if(f.st==='boarding')inf+='<br>Style in use: '+STYLES.find(s=>s[0]===f.styleUsed)[1]+'.';
+  if(f.st==='boarding'||f.st==='lineup')inf+='<br>Style in use: '+STYLES.find(s=>s[0]===f.styleUsed)[1]+'.';
   const used=w.lseats.filter(Boolean).length;inf+='<br><span class="small">Lobby seats in use '+used+' of '+w.lobbyCap+'. You earn $'+f.fare+' per passenger to '+f.ds.c+'.</span>';}
  setHTML('info',inf);
  setHTML('styles',STYLES.map(([k,n,c])=>S.styles[k]?'<button data-a="style" data-v="'+k+'" class="'+(w.style===k?'on':'')+'">'+n+'</button>'
